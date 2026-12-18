@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Night Synth Drive</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
+    body {
+      background: #070510;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      flex: 1;
+    }
+    .controls {
+      background: rgba(15, 12, 30, 0.96);
+      border-top: 1px solid #ff2a85;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      z-index: 10;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .btn {
+      background: linear-gradient(90deg, #ff2a85, #7928ca);
+      color: #fff;
+      border: none;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-weight: bold;
+      font-size: 13px;
+      cursor: pointer;
+      text-align: center;
+      flex: 1;
+    }
+    .btn:active { opacity: 0.8; }
+    input[type="file"] { display: none; }
+    .slider-group {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      font-size: 11px;
+      color: #b8b5ff;
+    }
+    .slider-group label {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 4px;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: #00f0ff;
+    }
+    .track-name {
+      font-size: 12px;
+      color: #00f0ff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+
+  <canvas id="gameCanvas"></canvas>
+
+  <div class="controls">
+    <div class="track-name" id="trackName">Выберите аудиофайл для старта</div>
+    <div class="row">
+      <label class="btn" for="audioFile">Выбрать трек</label>
+      <input type="file" id="audioFile" accept="audio/*,video/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" />
+      <button class="btn" id="playPauseBtn">Пауза / Старт</button>
+    </div>
+    <div class="row">
+      <div class="slider-group">
+        <label><span>Децибелы</span><span id="dbVal">0 dB</span></label>
+        <input type="range" id="dbSlider" min="-12" max="18" value="0" step="1" />
+      </div>
+      <div class="slider-group">
+        <label><span>Чистота</span><span id="cleanVal">0%</span></label>
+        <input type="range" id="cleanSlider" min="0" max="100" value="0" step="5" />
+      </div>
+      <div class="slider-group">
+        <label><span>Чёткость</span><span id="clarityVal">+0 dB</span></label>
+        <input type="range" id="claritySlider" min="0" max="15" value="0" step="1" />
+      </div>
+    </div>
+  </div>
+
+  <audio id="audioPlayer" playsinline></audio>
+
+  <script>
+    if (window.Telegram && window.Telegram.WebApp) {
+      const tg = window.Telegram.WebApp;
+      tg.ready();
+      tg.expand();
+    }
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const audioPlayer = document.getElementById('audioPlayer');
+    const audioFile = document.getElementById('audioFile');
+    const playPauseBtn = document.getElementById('playPauseBtn');
+    const trackName = document.getElementById('trackName');
+
+    const dbSlider = document.getElementById('dbSlider');
+    const cleanSlider = document.getElementById('cleanSlider');
+    const claritySlider = document.getElementById('claritySlider');
+
+    let audioCtx, source, gainNode, highpassFilter, highshelfFilter, analyser, dataArray;
+    let isAudioInit = false;
+    let carX = 0;
+    let targetCarX = 0;
+    let roadOffset = 0;
+    let currentUrl = null;
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = canvas.clientHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function initAudio() {
+      if (isAudioInit) return;
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioContext();
+      source = audioCtx.createMediaElementSource(audioPlayer);
+
+      gainNode = audioCtx.createGain();
+      highpassFilter = audioCtx.createBiquadFilter();
+      highpassFilter.type = 'highpass';
+      highpassFilter.frequency.value = 20;
+
+      highshelfFilter = audioCtx.createBiquadFilter();
+      highshelfFilter.type = 'highshelf';
+      highshelfFilter.frequency.value = 3500;
+      highshelfFilter.gain.value = 0;
+
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 128;
+      dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+      source.connect(highpassFilter);
+      highpassFilter.connect(highshelfFilter);
+      highshelfFilter.connect(gainNode);
+      gainNode.connect(analyser);
+      analyser.connect(audioCtx.destination);
+
+      isAudioInit = true;
+    }
+
+    audioFile.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      if (currentUrl) {
+        URL.revokeObjectURL(currentUrl);
+      }
+      currentUrl = URL.createObjectURL(file);
+      audioPlayer.src = currentUrl;
+      trackName.textContent = file.name;
+
+      try {
+        initAudio();
+        if (audioCtx && audioCtx.state === 'suspended') {
+          audioCtx.resume();
+        }
+      } catch (err) {
+        console.warn('Web Audio API fallback:', err);
+      }
+
+      audioPlayer.play().catch(() => {
+        trackName.textContent = 'Нажмите "Пауза / Старт" для запуска: ' + file.name;
+      });
+    });
+
+    audioPlayer.addEventListener('error', () => {
+      trackName.textContent = 'Формат не поддерживается браузером. Попробуйте MP3, WAV, M4A или OGG.';
+    });
+
+    playPauseBtn.addEventListener('click', () => {
+      if (!audioPlayer.src) return;
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      if (audioPlayer.paused) {
+        audioPlayer.play();
+      } else {
+        audioPlayer.pause();
+      }
+    });
+
+    dbSlider.addEventListener('input', (e) => {
+      const db = parseFloat(e.target.value);
+      document.getElementById('dbVal').textContent = `${db > 0 ? '+' : ''}${db} dB`;
+      if (gainNode) gainNode.gain.value = Math.pow(10, db / 20);
+    });
+
+    cleanSlider.addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      document.getElementById('cleanVal').textContent = `${val}%`;
+      if (highpassFilter) highpassFilter.frequency.value = 20 + (val * 2.5);
+    });
+
+    claritySlider.addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      document.getElementById('clarityVal').textContent = `+${val} dB`;
+      if (highshelfFilter) highshelfFilter.gain.value = val;
+    });
+
+    canvas.addEventListener('touchstart', (e) => {
+      const touchX = e.touches[0].clientX;
+      targetCarX = touchX < canvas.width / 2 ? Math.max(-0.7, targetCarX - 0.45) : Math.min(0.7, targetCarX + 0.45);
+    });
+    canvas.addEventListener('mousedown', (e) => {
+      targetCarX = e.clientX < canvas.width / 2 ? Math.max(-0.7, targetCarX - 0.45) : Math.min(0.7, targetCarX + 0.45);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft') targetCarX = Math.max(-0.7, targetCarX - 0.45);
+      if (e.key === 'ArrowRight') targetCarX = Math.min(0.7, targetCarX + 0.45);
+    });
+
+    const buildings = Array.from({ length: 16 }, (_, i) => ({
+      x: i / 16,
+      w: 0.05 + (i % 3) * 0.02,
+      h: 0.15 + ((i * 7) % 10) * 0.02
+    }));
+
+    function draw() {
+      requestAnimationFrame(draw);
+      const w = canvas.width;
+      const h = canvas.height;
+      const horizon = h * 0.52;
+
+      let bass = 0;
+      if (analyser && !audioPlayer.paused) {
+        analyser.getByteFrequencyData(dataArray);
+        bass = (dataArray[1] + dataArray[2] + dataArray[3]) / 3 / 255;
+      }
+
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, horizon);
+      skyGrad.addColorStop(0, '#050214');
+      skyGrad.addColorStop(1, '#240b36');
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, w, horizon);
+
+      const sunRadius = Math.min(w, h) * (0.16 + bass * 0.04);
+      const sunGrad = ctx.createLinearGradient(0, horizon - sunRadius * 2, 0, horizon);
+      sunGrad.addColorStop(0, '#ffdd00');
+      sunGrad.addColorStop(1, '#ff2a85');
+      ctx.fillStyle = sunGrad;
+      ctx.beginPath();
+      ctx.arc(w / 2, horizon - sunRadius * 0.4, sunRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (dataArray && !audioPlayer.paused) {
+        const barCount = 32;
+        const barW = w / barCount;
+        for (let i = 0; i < barCount; i++) {
+          const val = dataArray[i] / 255;
+          const barH = val * (h * 0.22);
+          ctx.fillStyle = `rgba(0, 240, 255, ${0.25 + val * 0.5})`;
+          ctx.fillRect(i * barW, horizon - barH, barW - 2, barH);
+        }
+      }
+
+      ctx.fillStyle = '#0b081d';
+      buildings.forEach((b, idx) => {
+        const bx = b.x * w;
+        const bw = b.w * w;
+        const bh = b.h * h + (dataArray && !audioPlayer.paused ? (dataArray[idx % 20] / 255) * 15 : 0);
+        ctx.fillRect(bx, horizon - bh, bw, bh);
+        ctx.strokeStyle = '#ff2a85';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, horizon - bh, bw, bh);
+      });
+
+      ctx.fillStyle = '#090617';
+      ctx.fillRect(0, horizon, w, h - horizon);
+
+      ctx.fillStyle = '#141026';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.42, horizon);
+      ctx.lineTo(w * 0.58, horizon);
+      ctx.lineTo(w * 0.95, h);
+      ctx.lineTo(w * 0.05, h);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#00f0ff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.42, horizon);
+      ctx.lineTo(w * 0.05, h);
+      ctx.moveTo(w * 0.58, horizon);
+      ctx.lineTo(w * 0.95, h);
+      ctx.stroke();
+
+      const speed = audioPlayer.paused ? 2 : 6 + bass * 10;
+      roadOffset = (roadOffset + speed) % 40;
+      ctx.strokeStyle = '#ff2a85';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([20, 20]);
+      ctx.lineDashOffset = -roadOffset;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.5, horizon);
+      ctx.lineTo(w * 0.5, h);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      carX += (targetCarX - carX) * 0.12;
+      const cx = w * 0.5 + carX * (w * 0.28);
+      const cy = h * 0.84 - bass * 4;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+
+      ctx.shadowColor = '#00f0ff';
+      ctx.shadowBlur = 15 + bass * 20;
+      ctx.fillStyle = '#00f0ff';
+      ctx.fillRect(-46, 16, 92, 5);
+      ctx.shadowBlur = 0;
+
+      ctx.fillStyle = '#18142e';
+      ctx.strokeStyle = '#ff2a85';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-45, 15);
+      ctx.lineTo(-38, -5);
+      ctx.lineTo(-22, -20);
+      ctx.lineTo(22, -20);
+      ctx.lineTo(38, -5);
+      ctx.lineTo(45, 15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#090714';
+      ctx.beginPath();
+      ctx.moveTo(-28, -5);
+      ctx.lineTo(-18, -17);
+      ctx.lineTo(18, -17);
+      ctx.lineTo(28, -5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#ff0044';
+      ctx.shadowColor = '#ff0044';
+      ctx.shadowBlur = 10 + bass * 15;
+      ctx.fillRect(-38, 0, 22, 6);
+      ctx.fillRect(16, 0, 22, 6);
+      ctx.shadowBlur = 0;
+
+      ctx.restore();
+    }
+
+    draw();
+  </script>
+</body>
+</html>
